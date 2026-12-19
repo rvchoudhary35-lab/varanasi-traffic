@@ -1,0 +1,11 @@
+# Copy to local.properties (never commit real keys to Git)
+sdk.dir=/Users/you/Library/Android/sdk
+MAPS_API_KEY=
+MAPPLS_REST_KEY=
+POLICE_FEED_BASE_URL=
+
+# Optional release signing credentials
+RELEASE_STORE_FILE=
+RELEASE_STORE_PASSWORD=
+RELEASE_KEY_ALIAS=
+RELEASE_KEY_PASSWORD=

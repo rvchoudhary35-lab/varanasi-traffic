@@ -1,0 +1,248 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Helper Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'rvchoudhary35@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCategory(category) {
+      return category in [
+        'traffic_jam',
+        'road_diversion',
+        'accident',
+        'road_closed',
+        'heavy_traffic'
+      ];
+    }
+
+    function isValidTopic(topic) {
+      return topic in [
+        'alerts_jam',
+        'alerts_diversion',
+        'alerts_accident',
+        'alerts_closure',
+        'alerts_heavy'
+      ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (called on both create and update)
+    // -------------------------------------------------------------------------
+    function isValidAlert(data) {
+      return data.keys().hasAll([
+          'titleEn', 'titleHi', 'descriptionEn', 'descriptionHi',
+          'category', 'locationName', 'lat', 'lng',
+          'dataSource', 'verificationStatus', 'status', 'visibility',
+          'reporterUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'titleEn', 'titleHi', 'descriptionEn', 'descriptionHi',
+          'category', 'locationName', 'lat', 'lng',
+          'dataSource', 'verificationStatus', 'status', 'visibility',
+          'reporterUid', 'createdAt', 'updatedAt'
+        ])
+        && data.titleEn is string && data.titleEn.size() >= 3 && data.titleEn.size() <= 140
+        && data.titleHi is string && data.titleHi.size() <= 140
+        && data.descriptionEn is string && data.descriptionEn.size() >= 5 && data.descriptionEn.size() <= 800
+        && data.descriptionHi is string && data.descriptionHi.size() <= 800
+        && isValidCategory(data.category)
+        && data.locationName is string && data.locationName.size() >= 2 && data.locationName.size() <= 160
+        && data.lat is number && data.lat >= 24.8 && data.lat <= 25.9
+        && data.lng is number && data.lng >= 82.4 && data.lng <= 83.6
+        && data.dataSource is string && data.dataSource.size() >= 2 && data.dataSource.size() <= 100
+        && data.verificationStatus in ['pending', 'verified', 'rejected']
+        && data.status in ['active', 'resolved', 'removed']
+        && data.visibility in ['public', 'archived']
+        && data.reporterUid is string && isValidId(data.reporterUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'label', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'role', 'label', 'addedBy', 'createdAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.role == 'admin'
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 80
+        && data.addedBy is string && isValidId(data.addedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotificationLog(data) {
+      return data.keys().hasAll([
+          'titleEn', 'titleHi', 'bodyEn', 'bodyHi',
+          'category', 'topic', 'deliveryState', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'titleEn', 'titleHi', 'bodyEn', 'bodyHi',
+          'category', 'topic', 'deliveryState', 'createdBy', 'createdAt'
+        ])
+        && data.titleEn is string && data.titleEn.size() >= 3 && data.titleEn.size() <= 120
+        && data.titleHi is string && data.titleHi.size() <= 120
+        && data.bodyEn is string && data.bodyEn.size() >= 5 && data.bodyEn.size() <= 300
+        && data.bodyHi is string && data.bodyHi.size() <= 300
+        && isValidCategory(data.category)
+        && isValidTopic(data.topic)
+        && data.deliveryState == 'queued'
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserPreference(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'language', 'notifyJam', 'notifyDiversion',
+          'notifyAccident', 'notifyClosure', 'notifyHeavy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'language', 'notifyJam', 'notifyDiversion',
+          'notifyAccident', 'notifyClosure', 'notifyHeavy', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.language in ['en', 'hi']
+        && data.notifyJam is bool
+        && data.notifyDiversion is bool
+        && data.notifyAccident is bool
+        && data.notifyClosure is bool
+        && data.notifyHeavy is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // /alerts/{alertId}
+    // -------------------------------------------------------------------------
+    match /alerts/{alertId} {
+      allow get: if isValidId(alertId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && isValidAlert(incoming())
+        && incoming().reporterUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            incoming().verificationStatus == 'pending' &&
+            incoming().status == 'active' &&
+            incoming().visibility == 'public' &&
+            incoming().dataSource == 'Citizen Report'
+          )
+        );
+
+      allow update: if isValidAlert(incoming())
+        && isVerifiedUser()
+        && isValidId(alertId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().status != 'removed' &&
+            existing().verificationStatus == 'pending' &&
+            existing().reporterUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'titleEn', 'titleHi', 'descriptionEn', 'descriptionHi', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(alertId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /admins/{uid}
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedAdmin()
+        && isValidId(uid)
+        && isValidAdminRecord(incoming(), uid)
+        && incoming().addedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidAdminRecord(incoming(), uid)
+        && isBootstrappedAdmin()
+        && isValidId(uid)
+        && incoming().addedBy == existing().addedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label']);
+      allow delete: if isValidId(uid) && isBootstrappedAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /notificationLogs/{logId}
+    // -------------------------------------------------------------------------
+    match /notificationLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidNotificationLog(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /userPreferences/{uid}
+    // -------------------------------------------------------------------------
+    match /userPreferences/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserPreference(incoming(), uid)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidUserPreference(incoming(), uid)
+        && isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'language', 'notifyJam', 'notifyDiversion',
+          'notifyAccident', 'notifyClosure', 'notifyHeavy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isSignedIn() && request.auth.uid == uid;
+    }
+  }
+}
